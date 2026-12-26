@@ -1,0 +1,53 @@
+#!/bin/sh
+# Ninja for a machine that runs build_jobserver.py: first on PATH, or a build
+# tree's CMAKE_MAKE_PROGRAM. Builds go to jobserver_ninja.py, which joins the
+# machine's pool of job tokens and lets one build at a time into a build tree. Queries and compiler probes, which CMake runs by
+# the hundred, skip Python and go straight to the real Ninja.
+self=$0
+while [ -L "$self" ]; do
+  link=$(readlink "$self")
+  case $link in
+    /*) self=$link ;;
+    *) self=${self%/*}/$link ;;
+  esac
+done
+here=${self%/*}
+
+# A value that names this script would make it start itself forever.
+if [ -z "${BUILD_JOBSERVER_NINJA:-}" ] || [ "$BUILD_JOBSERVER_NINJA" -ef "$self" ]; then
+  BUILD_JOBSERVER_NINJA=
+  saved_ifs=$IFS
+  IFS=:
+  for directory in $PATH /opt/homebrew/bin /usr/local/bin /usr/bin; do
+    candidate=$directory/ninja
+    [ -f "$candidate" ] && [ -x "$candidate" ] || continue
+    # Skip every copy of this script, or two of them could call each other
+    # forever. A copy can sit behind a link, so look at its second line.
+    second=
+    { read -r second; read -r second; } <"$candidate" 2>/dev/null
+    case $second in
+      "# Ninja for a machine that runs build_jobserver.py"*) continue ;;
+    esac
+    BUILD_JOBSERVER_NINJA=$candidate
+    break
+  done
+  IFS=$saved_ifs
+fi
+if [ -z "${BUILD_JOBSERVER_NINJA:-}" ]; then
+  echo "build-jobserver: no ninja found on PATH; set BUILD_JOBSERVER_NINJA" >&2
+  exit 127
+fi
+
+[ "${BUILD_JOBSERVER:-ON}" = OFF ] && exec "$BUILD_JOBSERVER_NINJA" "$@"
+# CMake's try_compile builds one small file from its own directory.
+case $PWD/ in
+  */CMakeFiles/CMakeScratch/* | */CMakeFiles/CMakeTmp/*) exec "$BUILD_JOBSERVER_NINJA" "$@" ;;
+esac
+for argument in "$@"; do
+  case $argument in
+    --version | --help | -h | -n | -t*) exec "$BUILD_JOBSERVER_NINJA" "$@" ;;
+  esac
+done
+command -v python3 >/dev/null || exec "$BUILD_JOBSERVER_NINJA" "$@"
+export BUILD_JOBSERVER_NINJA
+exec python3 "$here/jobserver_ninja.py" "$@"

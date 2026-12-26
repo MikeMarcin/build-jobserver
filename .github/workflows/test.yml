@@ -1,0 +1,61 @@
+name: test
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        python: ["3.9", "3.x"]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python3 -m pip install "ninja>=1.13"
+      - run: python3 -m unittest discover -s tests -v
+
+  # A real login service and home directory, which the tests above only imitate.
+  install:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.x"
+      - run: python3 -m pip install "ninja>=1.13"
+      - name: Start a systemd user session
+        if: runner.os == 'Linux'
+        run: |
+          sudo loginctl enable-linger "$USER"
+          echo "XDG_RUNTIME_DIR=/run/user/$(id -u)" >> "$GITHUB_ENV"
+      - run: echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - run: ./install.py --tokens 3
+      - name: Check the service and a build
+        run: |
+          case $RUNNER_OS in
+            Linux) systemctl --user is-active build-jobserver.service ;;
+            macOS) launchctl print "gui/$(id -u)/local.build-jobserver" > /dev/null ;;
+          esac
+          build-jobserver status | grep "3 of 3 tokens free"
+          mkdir tree
+          printf 'rule r\n  command = build-jobserver status > $out\nbuild o: r\n' > tree/build.ninja
+          ninja -C tree
+          grep "2 of 3 tokens free, 1 builds" tree/o
+      - run: ./install.py --tokens 4 && build-jobserver status | grep "4 of 4"
+      - name: Uninstall
+        run: |
+          ./install.py --uninstall
+          ! command -v build-jobserver
